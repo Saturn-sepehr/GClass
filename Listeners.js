@@ -2030,8 +2030,9 @@ export default function initListeners(root = document, throttlePerFrame) {
             buildLoops(el)
         }
 
-        // `hover-<name>` and `click-<name>` trigger one of the loop animations on
-        // mouseenter/mousedown. The element is wrapped in a parent div that acts as
+        // `hover-<name>` and `click-<name>` trigger ANY animation entry from
+        // Config.js on mouseenter/mousedown - loops (`build`) and spawns
+        // (`play`) alike. The element is wrapped in a parent div that acts as
         // the stable hover/click hit area, while the element itself animates - so
         // the WHOLE box moves/scales instead of just its text, and the area never
         // shifts under the cursor. Marquee is skipped (its build restructures the
@@ -2049,33 +2050,65 @@ export default function initListeners(root = document, throttlePerFrame) {
         const setupHoverClick = (el) => {
             if (isReduced(el)) return
             const ctx = readLoopCtx(el)
-            loopConfigs.forEach(({ sel, build, key }) => {
+            // Spawn entries are built through `play(el, delay, dur, ease)`;
+            // use the same `time-` / `ease-` classes the spawn machinery reads,
+            // but no order/priority delay - the trigger is the delay.
+            const playDur = readClassNumber(el, "time-", 1)
+            const playEase = getEase(el)
+            animAll.forEach((entry) => {
+                const { sel, build, play } = entry
+                // `setup`-only entries have nothing to trigger.
+                if (!build && !play) return
                 if (sel.startsWith(".marquee")) return
                 const name = sel.slice(1)
-                if (hasGClass(el, "hover-" + name)) {
-                    const area = wrapTarget(el)
-                    addListener(area, "mouseenter", () => {
-                        pauseCompatLoops(el)
-                        el[key]?.kill()
-                        el[key] = build(el, ctx).repeat(-1)
-                        el[key].eventCallback("onRepeat", () => fireOnComplete(el, "loop"))
-                    })
-                    addListener(area, "mouseleave", () => {
-                        el[key]?.kill()
-                        el[key] = reset(el, readClassNumber(el, "etime-", defaults.effectDuration), getEase(el))
-                        resumeCompatLoops(el)
-                    })
-                } else if (hasGClass(el, "click-" + name)) {
-                    const area = wrapTarget(el)
-                    addListener(area, "mousedown", () => {
+                const key = entry.key || name
+                const isHover = hasGClass(el, "hover-" + name)
+                const isClick = !isHover && hasGClass(el, "click-" + name)
+                if (!isHover && !isClick) return
+                const area = wrapTarget(el)
+
+                if (build) {
+                    // Loops: hover repeats forever, click plays one cycle.
+                    const start = () => {
                         pauseCompatLoops(el)
                         el[key]?.kill()
                         el[key] = build(el, ctx)
-                        el[key].eventCallback("onComplete", () => fireOnComplete(el, "click"))
-                    })
+                        if (isHover) el[key].repeat(-1)
+                        el[key].eventCallback(isHover ? "onRepeat" : "onComplete",
+                            () => fireOnComplete(el, isClick ? "click" : "loop"))
+                    }
+                    if (isHover) {
+                        addListener(area, "mouseenter", start)
+                        addListener(area, "mouseleave", () => {
+                            el[key]?.kill()
+                            el[key] = reset(el, readClassNumber(el, "etime-", defaults.effectDuration), getEase(el))
+                            resumeCompatLoops(el)
+                        })
+                    } else {
+                        addListener(area, "mousedown", start)
+                        addListener(area, "mouseleave", () => { resumeCompatLoops(el) })
+                    }
+                    return
+                }
+
+                // Spawns: rebuild from their `from` state on every trigger.
+                const start = () => {
+                    pauseCompatLoops(el)
+                    el[key]?.kill()
+                    el[key] = invokePlay(entry, el, 0, playDur, playEase)
+                    el[key]?.eventCallback("onComplete", () => fireOnComplete(el, isClick ? "click" : "spawn"))
+                }
+                if (isHover) {
+                    addListener(area, "mouseenter", start)
                     addListener(area, "mouseleave", () => {
+                        // Reverse back to the spawn's `from` state, then let any
+                        // paused compatibility loop take over again.
+                        el[key]?.reverse?.()
                         resumeCompatLoops(el)
                     })
+                } else {
+                    addListener(area, "mousedown", start)
+                    addListener(area, "mouseleave", () => { resumeCompatLoops(el) })
                 }
             })
         }

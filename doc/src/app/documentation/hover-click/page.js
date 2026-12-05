@@ -10,18 +10,18 @@ export default function Page() {
     <article>
       <H1>hover-* / click-* - loop triggers</H1>
       <P>
-        Prefix any loop name to bind it to the pointer:{" "}
+        Prefix any animation name to bind it to the pointer:{" "}
         <code>.hover-shake</code> runs while hovered,{" "}
         <code>.click-bell</code> plays one cycle per press. The engine kills
         and rebuilds the tween on each trigger so nothing queues up.
       </P>
-
+      <Note>In most cases, using spawn animations for .hover- interactions is not recommended. Additionally click and hover interactions do not support timelines yet.</Note>
       <H2>Demo</H2>
       <div className="my-4 flex flex-wrap gap-4">
         <Demo className={BOX + " hover-shake"}>hover-shake</Demo>
         <Demo className={BOX + " hover-pulse"}>hover-pulse</Demo>
         <Demo className={BOX + " click-bounce"}>click-bounce</Demo>
-        <Demo className={BOX + " click-spin-cw"}>click-spin-cw</Demo>
+        <Demo className={BOX + " click-spawn-down"}>click-spawn-down</Demo>
       </div>
 
       <H2>Built-in button behaviours</H2>

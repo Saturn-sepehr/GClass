@@ -2,6 +2,10 @@
 
 All notable changes to `gclass-anims` will be documented in this file.
 
+## [1.0.0-beta-27.3] - 2026-12-5
+
+- Made `.click` compatible with **any animation**. (this was added in 27.2, I am just patching because i forgot the changelogs)
+
 ## [1.0.0-beta.27.1]
 
 ### Added
