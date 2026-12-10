@@ -262,6 +262,20 @@ export function expandV(target: TweenTarget, delay: number, dur: number, ease: s
 export function expandH(target: TweenTarget, delay: number, dur: number, ease: string): any
 export function expandA(target: TweenTarget, delay: number, dur: number, ease: string): any
 export function typewriter(target: TweenTarget, text: string, dur: number, delay: number, ease: string): any
+/**
+ * Types an element's real text, including text inside child elements, by
+ * mutating text-node values only. Element nodes are never replaced, so
+ * framework-managed children (and their event handlers) survive. Used
+ * automatically by `typewriter()` for mixed content.
+ */
+export function typewriterTextNodes(target: TweenTarget, dur: number, delay: number, ease: string): any
+/**
+ * Splits only text nodes (words or chars) into spans, recursively, leaving
+ * element nodes untouched. Returns the animated parts plus `unwrap()`, which
+ * restores the ORIGINAL text nodes without touching innerHTML. Used by
+ * `.spawn-text-<...>` on mixed content.
+ */
+export function splitTextNodes(el: Element, gran?: "words" | "chars" | "lines"): { parts: HTMLElement[]; unwrap: () => void }
 export function spawnSpinCCW(target: TweenTarget, delay: number, dur: number, ease: string): any
 export function spawnSpinCW(target: TweenTarget, delay: number, dur: number, ease: string): any
 export function spawnFade(target: TweenTarget, delay: number, dur: number, ease: string): any

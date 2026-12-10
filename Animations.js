@@ -136,14 +136,189 @@ export function expandA (target , delay , dur , ease){
     return gsap.fromTo(target , {opacity:1 , scale:0} , {ease:e , duration:dur , delay:delay , scale:1 , opacity:finalOpacity(target) , transformOrigin:"50% 50%"})
 }
 
+// Collect every text node under an element, in document order. Element nodes
+// are never returned, so typing through this list can never replace a
+// framework-managed child (and therefore never drops its event handlers).
+const collectTextNodes = (el) => {
+    const nodes = []
+    if (typeof document === "undefined" || !el) return nodes
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let node = walker.nextNode()
+    while (node) {
+        const parent = node.parentNode
+        if (parent && parent.nodeName !== "SCRIPT" && parent.nodeName !== "STYLE") {
+            nodes.push([node, node.nodeValue || ""])
+        }
+        node = walker.nextNode()
+    }
+    return nodes
+}
+
+// Text-node-only typewriter. Types the element's real text (including text
+// inside child elements) by mutating nodeValue, so links/buttons keep their
+// identity and handlers. No innerHTML, no SplitText, no revert.
+export function typewriterTextNodes (target , dur , delay , ease){
+    const els = gsap.utils.toArray(target)
+    const tweens = []
+    for (const el of els) {
+        if (!el || el.nodeType !== 1) continue
+        if (el.style) el.style.whiteSpace = "pre-wrap"
+        // One snapshot per element. Re-collecting on every call would capture a
+        // previous pass's partial output as the "full" text (rapid scroll
+        // in/out used to eat the line). Re-collect only when the nodes are gone.
+        let entries = el._gcTypeNodes
+        if (!entries || !entries.length || !entries.every(e => el.contains(e.node))) {
+            entries = collectTextNodes(el).map(([node, full]) => ({ node, full, last: full }))
+            el._gcTypeNodes = entries
+        } else {
+            // Adopt external rewrites (a React re-render, for example) that
+            // happened while no pass was writing, so a replay types the new text.
+            for (const e of entries) {
+                const now = e.node.nodeValue || ""
+                if (now !== e.last) {
+                    e.full = now
+                    e.last = now
+                }
+            }
+        }
+        const total = entries.reduce((n, e) => n + e.full.length, 0)
+        if (!total) continue
+        const state = { p: 0 }
+        const render = () => {
+            // The host may be framework-managed: a re-render can write new text
+            // (a counter, for example) straight into nodeValue while the tween
+            // runs. Adopt that value as the new full text instead of overwriting
+            // it on the next tick with the snapshot taken at start.
+            for (const e of entries) {
+                if (e.node.nodeValue !== e.last) {
+                    e.full = e.node.nodeValue || ""
+                    e.last = e.full
+                }
+            }
+            let left = Math.floor(state.p * total)
+            for (const e of entries) {
+                const take = Math.max(0, Math.min(e.full.length, left))
+                const value = e.full.slice(0, take)
+                e.node.nodeValue = value
+                e.last = value
+                left -= take
+            }
+        }
+        render()
+        tweens.push(gsap.to(state, {
+            p: 1,
+            ease: easeOf(ease),
+            duration: dur,
+            delay: delay,
+            onUpdate: render,
+        }))
+    }
+    if (!tweens.length) return null
+    return tweens.length === 1 ? tweens[0] : gsap.timeline().add(tweens, 0)
+}
+
+// Split only text nodes into word/char spans, recursively, leaving every
+// element node untouched. Returns the generated parts plus an unwrap() that
+// restores the original text nodes (never innerHTML), so child elements and
+// their listeners survive.
+//
+// The ORIGINAL text node is moved into the first chunk's span instead of being
+// replaced. Frameworks keep a direct reference to text nodes they rendered and
+// update them with `nodeValue = ...`; replacing the node would make those
+// updates land on a detached node (the value changes in state but never on
+// screen). Keeping the same node in the live DOM avoids that.
+export function splitTextNodes (el , gran = "words"){
+    const mode = gran === "chars" ? "chars" : "words"
+    const parts = []
+    const records = []
+    const makeSpan = (text) => {
+        const span = document.createElement("span")
+        span.className = mode === "chars" ? "gsap-char" : "gsap-word"
+        span.textContent = text
+        span.style.display = "inline-block"
+        span.style.willChange = "transform, opacity"
+        return span
+    }
+    const splitText = (node) => {
+        const parent = node.parentNode
+        if (!parent) return
+        const text = node.nodeValue || ""
+        if (!text) return
+        const chunks = (mode === "chars" ? Array.from(text) : text.split(/(\s+)/)).filter(Boolean)
+        // Remember the position BEFORE the node is moved into its span.
+        const next = node.nextSibling
+        const nodes = []
+        chunks.forEach((chunk, i) => {
+            const isSpace = /^\s+$/.test(chunk)
+            if (i === 0) {
+                if (isSpace) {
+                    // Leading whitespace: the original node can stay in place.
+                    node.nodeValue = chunk
+                    nodes.push(node)
+                } else {
+                    // Keep the original node for the first visible chunk so the
+                    // framework's reference to it stays live.
+                    const span = makeSpan("")
+                    span.appendChild(node)
+                    node.nodeValue = chunk
+                    parts.push(span)
+                    nodes.push(span)
+                }
+                return
+            }
+            if (isSpace) {
+                nodes.push(document.createTextNode(chunk))
+            } else {
+                const span = makeSpan(chunk)
+                parts.push(span)
+                nodes.push(span)
+            }
+        })
+        // Re-insert the generated nodes in order at the original position.
+        const anchor = next && next.parentNode === parent ? next : null
+        for (const n of nodes) parent.insertBefore(n, anchor)
+        records.push({ node, parent, full: text, first: chunks[0], nodes })
+    }
+    const splitParent = (parent) => {
+        for (const node of Array.from(parent.childNodes)) {
+            if (node.nodeType === 3) {
+                splitText(node)
+            } else if (node.nodeType === 1 && node.nodeName !== "SCRIPT" && node.nodeName !== "STYLE") {
+                splitParent(node)
+            }
+        }
+    }
+    splitParent(el)
+    const unwrap = () => {
+        for (const { node, parent, full, first, nodes } of records) {
+            // Move the original text node back beside its generated siblings.
+            if (node.parentNode !== parent && nodes[0] && nodes[0].parentNode === parent) {
+                parent.insertBefore(node, nodes[0])
+            }
+            for (const n of nodes) {
+                if (n !== node && n.parentNode) n.parentNode.removeChild(n)
+            }
+            // Single-chunk nodes were never retexted, so a re-render that
+            // changed them (a counter) must be left alone.
+            if (nodes.length > 1 && node.nodeValue === first) node.nodeValue = full
+        }
+    }
+    return { parts, unwrap }
+}
+
 export function typewriter (target , text , dur , delay , ease){
+    const els = gsap.utils.toArray(target)
+    // When the element contains child elements, TextPlugin's innerHTML write
+    // would recreate them. Type the real text nodes instead.
+    if (els.some(el => el && el.nodeType === 1 && el.children.length)) {
+        return typewriterTextNodes(els, dur, delay, ease)
+    }
     // Any element using TextPlugin gets pre-wrap so "\n" from VSCode Enter or JS strings
     // renders as a real line break and any innerHTML formatting is preserved.
     // Written in onStart (not here) so constructing the tween does not mutate
     // consumer nodes before hydration settles - see initAnimations()'s
     // DOM-quiet wait.
     const value = String(text).replace(/\n/g, "<br>")
-    const els = gsap.utils.toArray(target)
     return gsap.fromTo(target , {text:""} , {
         ease:easeOf(ease) ,
         duration:dur ,

@@ -2,6 +2,13 @@
 
 All notable changes to `gclass-anims` will be documented in this file.
 
+## [1.0.0-beta-27.4] - 2026-12-10
+
+- Fixed `.typewriter`, `.typewriter-split` and `.spawn-text-<...>` breaking framework event listeners. TextPlugin and SplitText wrote `innerHTML` on revert, recreating nested buttons/links/inputs and dropping their React handlers. Mixed content is now typed/split through text nodes only (the original text node is kept alive, so state updates still reach it); text-only elements keep the existing fast paths and look unchanged.
+- Fixed rapid scroll in/out on a mixed-content `.typewriter` leaving the line blank/truncated: the full text is snapshotted per element and reused, and an in-flight typing pass is no longer killed on scroll-out.
+- Added `typewriterTextNodes()` and `splitTextNodes()` exports (typed in `index.d.ts`) for the text-node-only paths.
+
+
 ## [1.0.0-beta-27.3] - 2026-12-5
 
 - Made `.click` compatible with **any animation**. (this was added in 27.2, I am just patching because i forgot the changelogs)

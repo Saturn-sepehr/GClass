@@ -1,5 +1,5 @@
 import { gsap } from 'gsap'
-import { SpawnV, verticalmove, expandmove, magnet, magnet3d, reset, typewriter, countTargetVars, stashText, scrambleVars, flicker, registerPlugins } from './Animations.js'
+import { SpawnV, verticalmove, expandmove, magnet, magnet3d, reset, typewriter, typewriterTextNodes, splitTextNodes, countTargetVars, stashText, scrambleVars, flicker, registerPlugins } from './Animations.js'
 import { customAnims } from './CustomAnims.js'
 import { defaults, normalize } from './Config.js'
 import { TextPlugin, ScrollTrigger, SplitText } from 'gsap/all'
@@ -357,10 +357,27 @@ const gclassPlayRevertSplit = (el, s) => {
 }
 const gclassPlaySplitSpawn = (el, entry, classes, delay, dur, ease) => {
     const gran = gclassPlayGranularity(classes)
-    const s = gclassPlayGetSplit(el, gran)
-    const parts = s[gran] || []
-    if (!parts.length) return null
-    gclassPlayStyleParts(parts, gran)
+    // SplitText recurses into child elements and its revert() rewrites
+    // innerHTML, which recreates framework-managed children. Mixed content
+    // uses a text-node-only split instead so listeners survive.
+    // A previous pass killed before its onComplete can leave its spans behind.
+    if (el._gcSafeSplit) {
+        el._gcSafeSplit.unwrap()
+        el._gcSafeSplit = null
+    }
+    const safe = el.children.length ? splitTextNodes(el, gran) : null
+    if (safe) el._gcSafeSplit = safe
+    const s = safe ? null : gclassPlayGetSplit(el, gran)
+    const releaseSafe = () => {
+        safe.unwrap()
+        if (el._gcSafeSplit === safe) el._gcSafeSplit = null
+    }
+    const parts = safe ? safe.parts : (s[gran] || [])
+    if (!parts.length) {
+        if (safe) releaseSafe()
+        return null
+    }
+    if (!safe) gclassPlayStyleParts(parts, gran)
 
     const requestedStagger = gclassPlayNumber(classes, "stagger-", null)
     let stagger, duration
@@ -381,11 +398,18 @@ const gclassPlaySplitSpawn = (el, entry, classes, delay, dur, ease) => {
     return gsap.fromTo(parts, effFrom, {
         ...gclassPlayComputeTo(effFrom), ease, duration, delay, stagger,
         onComplete: () => {
-            if (!noRevert) gclassPlayRevertSplit(el, s)
+            if (safe) releaseSafe()
+            else if (!noRevert) gclassPlayRevertSplit(el, s)
+        },
+        onInterrupt: () => {
+            if (safe) releaseSafe()
         },
     })
 }
 const gclassPlayTypewriterSplit = (el, classes, delay, dur, ease) => {
+    // Same typing visual, but text-node-only for mixed content so child
+    // elements keep their identity and listeners.
+    if (el.children.length) return typewriterTextNodes(el, dur, delay, ease)
     const gran = gclassPlayGranularity(classes)
     const s = gclassPlayGetSplit(el, gran)
     const parts = s[gran] || []
@@ -1304,8 +1328,24 @@ export default function initListeners(root = document, throttlePerFrame) {
         // back-solved in that case so the last part still lands on `dur`.
         const playText = (el, from, delay, dur, ease) => {
             const gran = getGranularity(el)
-            const parts = getParts(el, gran)
-            if (!parts.length) return
+            // Mixed content: split only text nodes so child elements (and their
+            // listeners) are never replaced by SplitText's innerHTML revert.
+            // A previous pass killed mid-flight may have left its spans behind.
+            if (el._gcSafeSplit) {
+                el._gcSafeSplit.unwrap()
+                el._gcSafeSplit = null
+            }
+            const safe = el.children.length ? splitTextNodes(el, gran) : null
+            if (safe) el._gcSafeSplit = safe
+            const releaseSafe = () => {
+                safe.unwrap()
+                if (el._gcSafeSplit === safe) el._gcSafeSplit = null
+            }
+            const parts = safe ? safe.parts : getParts(el, gran)
+            if (!parts.length) {
+                if (safe) releaseSafe()
+                return
+            }
             const requestedStagger = readClassNumber(el, "stagger-", null)
             let stagger, duration
             if (requestedStagger != null) {
@@ -1336,8 +1376,12 @@ export default function initListeners(root = document, throttlePerFrame) {
                 ...computeTo(effFrom), ease, duration, delay, stagger,
                 onComplete: () => {
                     if (hasGClass(el, "leave")) refreshLeaveRect(el)
-                    revertSplit(el)
+                    if (safe) releaseSafe()
+                    else revertSplit(el)
                     fireOnComplete(el, "spawn")
+                },
+                onInterrupt: () => {
+                    if (safe) releaseSafe()
                 },
             })
         }
@@ -1346,6 +1390,8 @@ export default function initListeners(root = document, throttlePerFrame) {
         // one after another (stagger) so it reads like being typed, unlike the
         // single-stream TextPlugin `typewriter`. Already-typed chars stay visible.
         const playTypewriterSplit = (el, delay, dur, ease) => {
+            // Same typing visual, text-node-only for mixed content.
+            if (el.children.length) return typewriterTextNodes(el, dur, delay, ease)
             const gran = getGranularity(el)
             const parts = getParts(el, gran)
             if (!parts.length) return
@@ -1577,8 +1623,14 @@ export default function initListeners(root = document, throttlePerFrame) {
                         }
                     })
                 } else if (typewriterSplit) {
-                    const parts = getParts(el, getGranularity(el))
+                    // Mixed content can't be split for a scrub: SplitText's
+                    // revert rewrites innerHTML and would recreate the child
+                    // elements. Scrub the whole element instead.
+                    const parts = el.children.length ? [el] : getParts(el, getGranularity(el))
                     if (parts.length) tl.fromTo(parts, { opacity: reverse ? 1 : 0 }, { opacity: reverse ? 0 : 1, ease })
+                } else if (isTypewriter && el.children.length) {
+                    // TextPlugin's `text` scrub writes innerHTML. Leave the text
+                    // fully typed so child elements and their handlers survive.
                 } else if (hasGClass(el, "fill-svg") && (hasGClass(el, "draw") || hasGClass(el, "draw-split"))) {
                     // fill-svg modifier for draw: stroke first, then fill, sequential scrub.
                     // For scrub the two phases are sequential tweens so scroll maps
@@ -1621,7 +1673,7 @@ export default function initListeners(root = document, throttlePerFrame) {
                     : invokePlay(config, el, delay, duration, ease)
                 // typewriter paths bypass invokePlay, so flicker is attached here.
                 if (isTypewriter) attachFlicker(el, delay, duration, ease)
-                el._scrollTween.eventCallback("onComplete", () => fireOnComplete(el, "spawn"))
+                el._scrollTween?.eventCallback("onComplete", () => fireOnComplete(el, "spawn"))
             }
             const reverseToStart = () => {
                 // The exit tween owns opacity; a live flicker would overwrite it.
@@ -1633,6 +1685,12 @@ export default function initListeners(root = document, throttlePerFrame) {
                     // view counts up cleanly from scratch.
                     const t = el._scrollTween
                     if (t && t.progress() > 0 && !t.reversed()) t.reverse()
+                    return
+                }
+                if (isTypewriter && el.children.length) {
+                    // Mixed content has no innerHTML snapshot to restore, so do
+                    // not kill a half-typed line: let its pass finish even while
+                    // off-screen. (Rapid scroll-out used to leave it blank.)
                     return
                 }
                 el._scrollTween?.kill()
@@ -1691,6 +1749,9 @@ export default function initListeners(root = document, throttlePerFrame) {
                 }
                 const reverseToStart = () => {
                     el._scrollTween?.kill()
+                    // Mixed content must not be re-split here (SplitText revert
+                    // rewrites innerHTML); the parts simply stay revealed.
+                    if (el.children.length) return
                     const parts = getParts(el, getGranularity(el))
                     if (parts.length) gsap.to(parts, { ...from, ease, duration: 0.3 })
                 }
@@ -1711,7 +1772,9 @@ export default function initListeners(root = document, throttlePerFrame) {
                 const run = () => {
                 if (isReduced(el)) return
                 const ease = getEase(el)
-                const parts = getParts(el, getGranularity(el))
+                // Mixed content: scrub the element itself; splitting would
+                // wrap child text and SplitText's revert rewrites innerHTML.
+                const parts = el.children.length ? [el] : getParts(el, getGranularity(el))
                 if (!parts.length) return
                 const to = computeTo(from)
                 const startClass = readClassNumber(el, "progress-start-", null)
